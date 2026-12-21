@@ -1,0 +1,183 @@
+substitutions:
+  device_name: fujitsu-ac
+  friendly_name: Fujitsu AC
+  fallback_ap_ssid: "Fujitsu-AC-Fallback"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: seeed_xiao_esp32c6
+  variant: esp32c6
+  framework:
+    type: esp-idf
+
+logger:
+  level: DEBUG
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+  - platform: web_server
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  ap:
+    ssid: ${fallback_ap_ssid}
+    password: !secret ap_fallback_password
+
+captive_portal:
+
+# Local WebGUI (http://fujitsu-ac.local)
+web_server:
+  port: 80
+  version: 3
+  local: true
+  include_internal: true  # Shows internal-only entities in the WebGUI, hidden from HA
+  # Optional: uncomment to require a login
+  # auth:
+  #   username: admin
+  #   password: !secret web_password
+
+external_components:
+  - source: github://Dudge-mo/fujitsuac_esphome@main
+    components: [ fujitsu_ac ]
+    # Uncomment during active development to pull latest commits on every build:
+    # refresh: 0s
+
+# Onboard Yellow User LED (Active LOW on GPIO15)
+output:
+  - platform: gpio
+    pin:
+      number: GPIO15
+      inverted: true
+    id: onboard_yellow_led
+
+# WebGUI-only RX/TX indicator (hidden from Home Assistant)
+binary_sensor:
+  - platform: template
+    name: "UART RX/TX Activity"
+    id: gui_uart_led
+    internal: true
+    filters:
+      - delayed_off: 250ms
+
+# 50ms physical LED flicker + WebGUI indicator pulse
+script:
+  - id: ac_uart_blink
+    mode: restart
+    then:
+      - binary_sensor.template.publish:
+          id: gui_uart_led
+          state: ON
+      - if:
+          condition:
+            switch.is_on: enable_uart_led
+          then:
+            - output.turn_on: onboard_yellow_led
+            - delay: 50ms
+            - output.turn_off: onboard_yellow_led
+          else:
+            - delay: 50ms
+      - binary_sensor.template.publish:
+          id: gui_uart_led
+          state: OFF
+
+# Seeed Studio XIAO ESP32-C6 Edge Pads:
+#   D4 = GPIO22 (ESP RX <- Level Shifter LV1 <- HV1 <- AC USB Pin 2 / AC TX)
+#   D5 = GPIO23 (ESP TX -> Level Shifter LV2 -> HV2 -> AC USB Pin 3 / AC RX)
+uart:
+  id: ac_uart
+  tx_pin:
+    number: GPIO23
+    inverted: true
+  rx_pin:
+    number: GPIO22
+    inverted: true
+  baud_rate: 9600
+  data_bits: 8
+  parity: NONE
+  stop_bits: 1
+  debug:
+    direction: BOTH
+    dummy_receiver: false
+    after:
+      timeout: 50ms
+    sequence:
+      - script.execute: ac_uart_blink
+
+fujitsu_ac:
+  id: ac_hub
+  uart_id: ac_uart
+
+climate:
+  - platform: fujitsu_ac
+    fujitsu_ac_id: ac_hub
+    name: "Air Conditioner"
+
+select:
+  - platform: fujitsu_ac
+    fujitsu_ac_id: ac_hub
+    vertical_airflow:
+      name: "Vertical Louvre"
+    horizontal_airflow:
+      name: "Horizontal Louvre"
+
+switch:
+  - platform: fujitsu_ac
+    fujitsu_ac_id: ac_hub
+    powerful:
+      name: "Powerful Mode"
+    economy:
+      name: "Economy Mode"
+    outdoor_unit_low_noise:
+      name: "Outdoor Low Noise"
+    coil_dry:
+      name: "Coil Dry"
+  - platform: template
+    name: "UART Activity LED"
+    id: enable_uart_led
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+
+button:
+  - platform: restart
+    name: "Restart Controller"
+    entity_category: diagnostic
+
+debug:
+  update_interval: 15s
+
+sensor:
+  - platform: fujitsu_ac
+    fujitsu_ac_id: ac_hub
+    indoor_temperature:
+      name: "Indoor Temperature"
+    outdoor_temperature:
+      name: "Outdoor Temperature"
+  - platform: debug
+    free:
+      name: "Free Heap"
+    min_free:
+      name: "Min Free Heap"
+  - platform: wifi_signal
+    name: "Wi-Fi Signal"
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+    update_interval: 60s
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+  - platform: version
+    name: "ESPHome Version"
